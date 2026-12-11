@@ -62,7 +62,8 @@ MAIN_KEYBOARD = InlineKeyboardMarkup([
     [InlineKeyboardButton("🚀 ارسال فوری", callback_data="sendnow"),
      InlineKeyboardButton("▶️ ادامه ارسال", callback_data="resume")],
     [InlineKeyboardButton("🗑️ پاک‌کردن", callback_data="clear")],
-    [InlineKeyboardButton("❓ راهنما", callback_data="help")],
+    [InlineKeyboardButton("❓ راهنما", callback_data="help"),
+     InlineKeyboardButton("📋 دستورات", callback_data="commands")],
 ])
 
 HELP_TEXT = (
@@ -74,7 +75,8 @@ HELP_TEXT = (
     "/sendnow - ارسال فوری به کانال\n"
     "/resume - ادامه ارسال از جایی که متوقف شد\n"
     "/clear - پاک‌کردن دسته فعلی\n"
-    "/help - راهنما\n\n"
+    "/help - راهنما\n"
+    "/commands - دیدن همه دستورها به‌صورت دکمه شیشه‌ای\n\n"
     "روش کار: اول /new بزنید، بعد عکس با متن توضیح را بفرستید "
     "(همان لحظه به کانال می‌رود)، "
     "بعد فایل‌های مرتبط (zip، mhtml، عکس، متن) را بفرستید. "
@@ -199,6 +201,10 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await start(update, context)
 
 
+async def commands_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(COMMANDS_TEXT, reply_markup=COMMANDS_KEYBOARD)
+
+
 async def new_batch(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_chat.type != "private" and not is_owner(update):
         return
@@ -289,11 +295,45 @@ async def set_time(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
-async def _safe_edit(query, text):
+COMMANDS_KEYBOARD = InlineKeyboardMarkup([
+    [InlineKeyboardButton("🆕 دسته جدید", callback_data="new")],
+    [InlineKeyboardButton("📋 دیدن فایل‌ها", callback_data="list")],
+    [InlineKeyboardButton("🚀 ارسال فوری", callback_data="sendnow")],
+    [InlineKeyboardButton("▶️ ادامه ارسال", callback_data="resume")],
+    [InlineKeyboardButton("🕗 ساعت ارسال", callback_data="time")],
+    [InlineKeyboardButton("🗑️ پاک‌کردن", callback_data="clear")],
+    [InlineKeyboardButton("❓ راهنما", callback_data="help")],
+    [InlineKeyboardButton("🔙 برگشت", callback_data="back")],
+])
+
+COMMANDS_TEXT = (
+    "دستورها (روی هر دکمه بزنید):
+
+"
+    "🆕 دسته جدید - شروع یک دسته جدید
+"
+    "📋 دیدن فایل‌ها - دیدن فایل‌های جمع‌شده
+"
+    "🚀 ارسال فوری - ارسال فوری به کانال
+"
+    "▶️ ادامه ارسال - ادامه از جایی که متوقف شد
+"
+    "🕗 ساعت ارسال - دیدن ساعت ارسال روزانه
+"
+    "🗑️ پاک‌کردن - پاک‌کردن دسته فعلی
+"
+    "❓ راهنما - راهنما
+
+"
+    "برای تنظیم ساعت، دستور را تایپ کنید: /settime 21:30"
+)
+
+
+async def _safe_edit(query, text, markup=None):
     """Edit a button message, ignoring 'Message is not modified' when the
     same button is tapped twice with unchanged content."""
     try:
-        await query.edit_message_text(text, reply_markup=MAIN_KEYBOARD)
+        await query.edit_message_text(text, reply_markup=markup or MAIN_KEYBOARD)
     except Exception as e:
         if "not modified" not in str(e):
             raise
@@ -308,7 +348,11 @@ async def button_click(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     await query.answer()
     data = query.data
-    if data == "new":
+    if data == "commands":
+        await _safe_edit(query, COMMANDS_TEXT, markup=COMMANDS_KEYBOARD)
+    elif data == "back":
+        await _safe_edit(query, HELP_TEXT)
+    elif data == "new":
         queue["active"] = True
         queue["header"] = None
         queue["items"] = []
@@ -620,6 +664,7 @@ def main():
     app.add_handler(CommandHandler("settime", set_time))
     app.add_handler(CommandHandler("sendnow", send_now))
     app.add_handler(CommandHandler("resume", resume_cmd))
+    app.add_handler(CommandHandler("commands", commands_cmd))
     app.add_handler(CallbackQueryHandler(button_click))
     app.add_handler(MessageHandler(
         (filters.PHOTO | filters.Document.ALL | filters.TEXT) & ~filters.COMMAND,
