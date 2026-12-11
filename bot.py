@@ -449,6 +449,13 @@ def main():
     schedule_daily_job(app)
     print(f"Bot running. Daily send at {settings['send_time']} Asia/Tehran "
           f"to channel {settings['channel_id']}")
+    # Python 3.14 (Termux) has no current event loop in the main thread by
+    # default; python-telegram-bot's run_polling() expects one to exist.
+    import asyncio
+    try:
+        asyncio.get_event_loop()
+    except RuntimeError:
+        asyncio.set_event_loop(asyncio.new_event_loop())
     app.run_polling()
 
 
