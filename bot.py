@@ -552,6 +552,7 @@ async def send_batch(context: ContextTypes.DEFAULT_TYPE):
     items = sorted(queue["items"], key=send_order_key)
     sent_count = 1 if header_sent_now else 0
     skipped = 0
+    retries = {}
     i = 0
     while i < len(items):
         batch_items = []
@@ -581,19 +582,51 @@ async def send_batch(context: ContextTypes.DEFAULT_TYPE):
                 for start in range(0, max(len(text), 1), 4000):
                     await bot.send_message(chat_id=channel, text=text[start:start + 4000] or " ")
                 i += 1
-        except Exception as e:  # skip this item, keep sending the rest
-            print(f"Skipping item {batch_items[0].get('file_name') if batch_items else '?'}: {e}")
+        except Exception as e:
+            # Transient errors (flood control / timeout / network) must be
+            # RETRIED, not skipped: the file has not been sent yet.
+            # Only permanent errors (e.g. "Message is too long") skip it.
+            name = batch_items[0].get('file_name') if batch_items else (items[i].get('file_name') if i < len(items) else '?')
+            msg = str(e)
+            retry_after = getattr(e, "retry_after", None)
+            if retry_after is None:
+                m = re.search(r"Retry in (\d+)", msg)
+                retry_after = int(m.group(1)) if m else None
+            transient = (
+                retry_after is not None
+                or "Flood control" in msg
+                or "Timed out" in msg
+                or "timed out" in msg
+                or "NetworkError" in type(e).__name__
+                or "TimedOut" in type(e).__name__
+                or "RetryAfter" in type(e).__name__
+            )
+            if transient:
+                key = batch_items[0].get('seq') if batch_items else items[i].get('seq')
+                tries = retries.get(key, 0) + 1
+                retries[key] = tries
+                # For a photo group, the group may be partly sent; roll the
+                # index back so the whole group is retried, not skipped.
+                if batch_items and batch_items[0].get("kind") == "photo":
+                    i -= len(batch_items)
+                wait = (retry_after + 5) if retry_after else 30
+                print(f"Retrying item {name} in {wait}s (attempt {tries}): {e}")
+                await asyncio.sleep(wait)
+                if tries < 5:
+                    continue
+                print(f"Giving up on {name} after {tries} retries, skipping it.")
+            print(f"Skipping item {name}: {e}")
             skipped += len(batch_items) if batch_items else 1
             if batch_items:
                 _drop(batch_items)
             elif i < len(items):
                 _drop([items[i]])
                 i += 1
-            await asyncio.sleep(2)
+            await asyncio.sleep(3)
             continue
         sent_count += len(batch_items)
         _drop(batch_items)
-        await asyncio.sleep(2)  # avoid Telegram flood limits
+        await asyncio.sleep(3)  # avoid Telegram flood limits
 
     queue["active"] = False
     queue["header"] = None
