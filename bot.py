@@ -43,7 +43,7 @@ from datetime import time as dtime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, ReplyKeyboardMarkup, Update
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -195,6 +195,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "این ID را در OWNER_ID نگه دارید تا فقط شما بتوانید ربات را کنترل کنید."
         )
     await update.message.reply_text(HELP_TEXT, reply_markup=MAIN_KEYBOARD)
+    await update.message.reply_text(
+        "دکمه‌های زیر همیشه پایین صفحه در دسترس است؛ با دکمه چهارخانه کنار پیام می‌توانی آن را باز و بسته کنی.",
+        reply_markup=REPLY_KEYBOARD,
+    )
 
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -294,6 +298,19 @@ async def set_time(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"ساعت ارسال به {context.args[0]} به وقت تهران تغییر کرد."
     )
 
+
+# Persistent reply keyboard shown below the message input (opened by
+# the 4-squares button in Telegram). Tapping a button sends its command.
+REPLY_KEYBOARD = ReplyKeyboardMarkup(
+    [
+        ["/new", "/list"],
+        ["/sendnow", "/resume"],
+        ["/time", "/clear"],
+        ["/commands", "/help"],
+    ],
+    resize_keyboard=True,
+    one_time_keyboard=False,
+)
 
 COMMANDS_KEYBOARD = InlineKeyboardMarkup([
     [InlineKeyboardButton("🆕 دسته جدید", callback_data="new")],
