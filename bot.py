@@ -315,6 +315,7 @@ async def button_click(update: Update, context: ContextTypes.DEFAULT_TYPE):
         queue["range_active"] = False
         queue["range_marker"] = None
         queue["seq"] = 0
+        queue["sending"] = False
         save_all()
         await _safe_edit(query, 
             "دسته جدید شروع شد. حالا اول عکس با متن توضیح را بفرستید، "
@@ -341,6 +342,7 @@ async def button_click(update: Update, context: ContextTypes.DEFAULT_TYPE):
         queue["range_active"] = False
         queue["range_marker"] = None
         queue["seq"] = 0
+        queue["sending"] = False
         save_all()
         await _safe_edit(query, "دسته فعلی پاک شد.")
     elif data == "help":
