@@ -43,13 +43,41 @@ from datetime import time as dtime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from telegram import InputMediaPhoto, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Update
 from telegram.ext import (
     Application,
+    CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
     MessageHandler,
     filters,
+)
+
+# Glass (inline) buttons shown under /start and /help, so commands can be
+# tapped instead of typed. Callback data: new / list / time / sendnow / clear / help
+MAIN_KEYBOARD = InlineKeyboardMarkup([
+    [InlineKeyboardButton("🆕 دسته جدید", callback_data="new")],
+    [InlineKeyboardButton("📋 دیدن فایل‌ها", callback_data="list"),
+     InlineKeyboardButton("🕗 ساعت ارسال", callback_data="time")],
+    [InlineKeyboardButton("🚀 ارسال فوری", callback_data="sendnow"),
+     InlineKeyboardButton("🗑️ پاک‌کردن", callback_data="clear")],
+    [InlineKeyboardButton("❓ راهنما", callback_data="help")],
+])
+
+HELP_TEXT = (
+    "دستورها:\n"
+    "/new - شروع یک دسته جدید (جمع‌آوری روشن)\n"
+    "/settime HH:MM - تنظیم ساعت ارسال روزانه (تهران)، مثل /settime 21:30\n"
+    "/time - دیدن ساعت فعلی ارسال\n"
+    "/list - دیدن فایل‌های جمع‌شده\n"
+    "/sendnow - ارسال فوری به کانال\n"
+    "/clear - پاک‌کردن دسته فعلی\n"
+    "/help - راهنما\n\n"
+    "روش کار: اول /new بزنید، بعد عکس با متن توضیح را بفرستید "
+    "(همان لحظه به کانال می‌رود)، "
+    "بعد فایل‌های مرتبط (zip، mhtml، عکس، متن) را بفرستید. "
+    "در گروه، اول یک پیام نشانگر مثل A123 بفرستید و بعد از فایل‌ها "
+    "دوباره A123 بفرستید؛ فقط فایل‌های بین این دو پیام جمع می‌شوند."
 )
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -157,21 +185,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"سلام! شما به‌عنوان مالک ربات ثبت شدید (ID: {user.id}).\n"
             "این ID را در OWNER_ID نگه دارید تا فقط شما بتوانید ربات را کنترل کنید."
         )
-    await update.message.reply_text(
-        "دستورها:\n"
-        "/new - شروع یک دسته جدید (جمع‌آوری روشن)\n"
-        "/settime HH:MM - تنظیم ساعت ارسال روزانه (تهران)، مثل /settime 21:30\n"
-        "/time - دیدن ساعت فعلی ارسال\n"
-        "/list - دیدن فایل‌های جمع‌شده\n"
-        "/sendnow - ارسال فوری به کانال\n"
-        "/clear - پاک‌کردن دسته فعلی\n"
-        "/help - راهنما\n\n"
-        "روش کار: اول /new بزنید، بعد عکس با متن توضیح را بفرستید "
-        "(همان لحظه به کانال می‌رود)، "
-        "بعد فایل‌های مرتبط (zip، mhtml، عکس، متن) را بفرستید. "
-        "در گروه، اول یک پیام نشانگر مثل A123 بفرستید و بعد از فایل‌ها "
-        "دوباره A123 بفرستید؛ فقط فایل‌های بین این دو پیام جمع می‌شوند."
-    )
+    await update.message.reply_text(HELP_TEXT, reply_markup=MAIN_KEYBOARD)
 
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -242,6 +256,67 @@ async def set_time(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         f"ساعت ارسال به {context.args[0]} به وقت تهران تغییر کرد."
     )
+
+
+async def button_click(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handle taps on the glass (inline) buttons."""
+    query = update.callback_query
+    if not query or not is_owner(update):
+        if query:
+            await query.answer("فقط مالک ربات می‌تواند از دکمه‌ها استفاده کند.")
+        return
+    await query.answer()
+    data = query.data
+    if data == "new":
+        queue["active"] = True
+        queue["header"] = None
+        queue["items"] = []
+        queue["range_active"] = False
+        queue["range_marker"] = None
+        queue["seq"] = 0
+        save_all()
+        await query.edit_message_text(
+            "دسته جدید شروع شد. حالا اول عکس با متن توضیح را بفرستید، "
+            "بعد فایل‌های مرتبط را بفرستید.\n"
+            "در گروه هم می‌توانید با یک پیام نشانگر مثل A123 بازه را شروع کنید "
+            "و با همان A123 دوباره آن را ببندید؛ فقط فایل‌های بین این دو پیام جمع می‌شوند.",
+            reply_markup=MAIN_KEYBOARD,
+        )
+    elif data == "list":
+        lines = [f"وضعیت جمع‌آوری: {'روشن' if queue['active'] else 'خاموش'}"]
+        if queue.get("range_active"):
+            lines.append(f"بازه باز است: {queue.get('range_marker')}")
+        if queue["header"]:
+            status = "فرستاده شد" if queue["header"].get("sent") else "در انتظار"
+            lines.append(f"عکس اصلی ({status}): {queue['header'].get('caption') or '(بدون متن)'}")
+        if not queue["items"]:
+            lines.append("فایلی جمع نشده است.")
+        else:
+            for it in sorted(queue["items"], key=send_order_key):
+                tag = " [بازه]" if it.get("in_range") else ""
+                lines.append(f"- {it.get('kind')}: {it.get('file_name') or ''}{tag}")
+        await query.edit_message_text("\n".join(lines), reply_markup=MAIN_KEYBOARD)
+    elif data == "time":
+        await query.edit_message_text(
+            f"ساعت ارسال روزانه: {settings['send_time']} به وقت تهران (Asia/Tehran)\n"
+            f"کانال: {settings['channel_id']}\n"
+            f"گروه منبع: {settings['source_group_id']}",
+            reply_markup=MAIN_KEYBOARD,
+        )
+    elif data == "sendnow":
+        result = await send_batch(context)
+        await query.edit_message_text(result, reply_markup=MAIN_KEYBOARD)
+    elif data == "clear":
+        queue["active"] = False
+        queue["header"] = None
+        queue["items"] = []
+        queue["range_active"] = False
+        queue["range_marker"] = None
+        queue["seq"] = 0
+        save_all()
+        await query.edit_message_text("دسته فعلی پاک شد.", reply_markup=MAIN_KEYBOARD)
+    elif data == "help":
+        await query.edit_message_text(HELP_TEXT, reply_markup=MAIN_KEYBOARD)
 
 
 # ---------- collecting ----------
@@ -441,6 +516,7 @@ def main():
     app.add_handler(CommandHandler("time", show_time))
     app.add_handler(CommandHandler("settime", set_time))
     app.add_handler(CommandHandler("sendnow", send_now))
+    app.add_handler(CallbackQueryHandler(button_click))
     app.add_handler(MessageHandler(
         (filters.PHOTO | filters.Document.ALL | filters.TEXT) & ~filters.COMMAND,
         collect,
