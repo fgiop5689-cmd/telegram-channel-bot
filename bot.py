@@ -227,7 +227,7 @@ async def list_batch(update: Update, context: ContextTypes.DEFAULT_TYPE):
         lines.append(f"بازه باز است: {queue.get('range_marker')}")
     if queue["header"]:
         status = "فرستاده شد" if queue["header"].get("sent") else "در انتظار"
-        lines.append(f"عکس اصلی ({status}): {queue['header'].get('caption') or '(بدون متن)'}")
+        lines.append(f"عکس اصلی ({status}): {(queue['header'].get('caption') or '(بدون متن)')[:80]}")
     if not queue["items"]:
         lines.append("فایلی جمع نشده است.")
     else:
@@ -258,6 +258,16 @@ async def set_time(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+async def _safe_edit(query, text):
+    """Edit a button message, ignoring 'Message is not modified' when the
+    same button is tapped twice with unchanged content."""
+    try:
+        await query.edit_message_text(text, reply_markup=MAIN_KEYBOARD)
+    except Exception as e:
+        if "not modified" not in str(e):
+            raise
+
+
 async def button_click(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handle taps on the glass (inline) buttons."""
     query = update.callback_query
@@ -275,37 +285,33 @@ async def button_click(update: Update, context: ContextTypes.DEFAULT_TYPE):
         queue["range_marker"] = None
         queue["seq"] = 0
         save_all()
-        await query.edit_message_text(
+        await _safe_edit(query, 
             "دسته جدید شروع شد. حالا اول عکس با متن توضیح را بفرستید، "
             "بعد فایل‌های مرتبط را بفرستید.\n"
             "در گروه هم می‌توانید با یک پیام نشانگر مثل A123 بازه را شروع کنید "
-            "و با همان A123 دوباره آن را ببندید؛ فقط فایل‌های بین این دو پیام جمع می‌شوند.",
-            reply_markup=MAIN_KEYBOARD,
-        )
+            "و با همان A123 دوباره آن را ببندید؛ فقط فایل‌های بین این دو پیام جمع می‌شوند.")
     elif data == "list":
         lines = [f"وضعیت جمع‌آوری: {'روشن' if queue['active'] else 'خاموش'}"]
         if queue.get("range_active"):
             lines.append(f"بازه باز است: {queue.get('range_marker')}")
         if queue["header"]:
             status = "فرستاده شد" if queue["header"].get("sent") else "در انتظار"
-            lines.append(f"عکس اصلی ({status}): {queue['header'].get('caption') or '(بدون متن)'}")
+            lines.append(f"عکس اصلی ({status}): {(queue['header'].get('caption') or '(بدون متن)')[:80]}")
         if not queue["items"]:
             lines.append("فایلی جمع نشده است.")
         else:
             for it in sorted(queue["items"], key=send_order_key):
                 tag = " [بازه]" if it.get("in_range") else ""
                 lines.append(f"- {it.get('kind')}: {it.get('file_name') or ''}{tag}")
-        await query.edit_message_text("\n".join(lines), reply_markup=MAIN_KEYBOARD)
+        await _safe_edit(query, "\n".join(lines))
     elif data == "time":
-        await query.edit_message_text(
+        await _safe_edit(query, 
             f"ساعت ارسال روزانه: {settings['send_time']} به وقت تهران (Asia/Tehran)\n"
             f"کانال: {settings['channel_id']}\n"
-            f"گروه منبع: {settings['source_group_id']}",
-            reply_markup=MAIN_KEYBOARD,
-        )
+            f"گروه منبع: {settings['source_group_id']}")
     elif data == "sendnow":
         result = await send_batch(context)
-        await query.edit_message_text(result, reply_markup=MAIN_KEYBOARD)
+        await _safe_edit(query, result)
     elif data == "clear":
         queue["active"] = False
         queue["header"] = None
@@ -314,9 +320,9 @@ async def button_click(update: Update, context: ContextTypes.DEFAULT_TYPE):
         queue["range_marker"] = None
         queue["seq"] = 0
         save_all()
-        await query.edit_message_text("دسته فعلی پاک شد.", reply_markup=MAIN_KEYBOARD)
+        await _safe_edit(query, "دسته فعلی پاک شد.")
     elif data == "help":
-        await query.edit_message_text(HELP_TEXT, reply_markup=MAIN_KEYBOARD)
+        await _safe_edit(query, HELP_TEXT)
 
 
 # ---------- collecting ----------
