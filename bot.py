@@ -60,7 +60,8 @@ MAIN_KEYBOARD = InlineKeyboardMarkup([
     [InlineKeyboardButton("📋 دیدن فایل‌ها", callback_data="list"),
      InlineKeyboardButton("🕗 ساعت ارسال", callback_data="time")],
     [InlineKeyboardButton("🚀 ارسال فوری", callback_data="sendnow"),
-     InlineKeyboardButton("🗑️ پاک‌کردن", callback_data="clear")],
+     InlineKeyboardButton("▶️ ادامه ارسال", callback_data="resume")],
+    [InlineKeyboardButton("🗑️ پاک‌کردن", callback_data="clear")],
     [InlineKeyboardButton("❓ راهنما", callback_data="help")],
 ])
 
@@ -71,6 +72,7 @@ HELP_TEXT = (
     "/time - دیدن ساعت فعلی ارسال\n"
     "/list - دیدن فایل‌های جمع‌شده\n"
     "/sendnow - ارسال فوری به کانال\n"
+    "/resume - ادامه ارسال از جایی که متوقف شد\n"
     "/clear - پاک‌کردن دسته فعلی\n"
     "/help - راهنما\n\n"
     "روش کار: اول /new بزنید، بعد عکس با متن توضیح را بفرستید "
@@ -125,6 +127,11 @@ def default_queue():
         "range_active": False,
         "range_marker": None,
         "seq": 0,  # arrival order, used for range items
+        # True while a send is in progress. Each sent item is removed
+        # from the queue as soon as it succeeds, so if the bot stops
+        # mid-send, the remaining items stay and sending resumes
+        # from there (automatically on restart, or with /resume).
+        "sending": False,
     }
 
 
@@ -201,6 +208,7 @@ async def new_batch(update: Update, context: ContextTypes.DEFAULT_TYPE):
     queue["range_active"] = False
     queue["range_marker"] = None
     queue["seq"] = 0
+    queue["sending"] = False
     save_all()
     await update.message.reply_text(
         "دسته جدید شروع شد. حالا اول عکس با متن توضیح را بفرستید، "
@@ -217,6 +225,7 @@ async def clear_batch(update: Update, context: ContextTypes.DEFAULT_TYPE):
     queue["range_active"] = False
     queue["range_marker"] = None
     queue["seq"] = 0
+    queue["sending"] = False
     save_all()
     await update.message.reply_text("دسته فعلی پاک شد.")
 
@@ -320,6 +329,9 @@ async def button_click(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"کانال: {settings['channel_id']}\n"
             f"گروه منبع: {settings['source_group_id']}")
     elif data == "sendnow":
+        result = await send_batch(context)
+        await _safe_edit(query, result)
+    elif data == "resume":
         result = await send_batch(context)
         await _safe_edit(query, result)
     elif data == "clear":
@@ -442,9 +454,15 @@ async def collect(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ---------- sending ----------
 
 async def send_batch(context: ContextTypes.DEFAULT_TYPE):
-    """Send the batch to the channel, in order, then clear it."""
+    """Send the batch to the channel, in order, then clear it.
+    Resumable: queue['sending'] is True while sending, and each sent
+    item is removed from queue.json as soon as it succeeds."""
     if not queue["items"] and not queue["header"]:
+        queue["sending"] = False
+        save_all()
         return "دسته خالی است؛ چیزی برای ارسال نیست."
+    queue["sending"] = True
+    save_all()
 
     channel = int(settings["channel_id"])
     bot = context.bot
@@ -527,6 +545,7 @@ async def send_batch(context: ContextTypes.DEFAULT_TYPE):
     queue["active"] = False
     queue["header"] = None
     queue["items"] = []
+    queue["sending"] = False
     save_all()
     result = f"{sent_count} مورد به کانال فرستاده شد."
     if skipped:
@@ -537,6 +556,35 @@ async def send_batch(context: ContextTypes.DEFAULT_TYPE):
 async def send_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
     result = await send_batch(context)
     await update.message.reply_text(result)
+
+
+async def resume_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Continue sending from where it stopped: only the items still in
+    the queue are sent (already-sent items were removed when sent)."""
+    if not queue["items"] and not queue["header"]:
+        await update.message.reply_text("چیزی برای ادامه دادن نیست؛ صف خالی است.")
+        return
+    await update.message.reply_text(
+        f"ادامه ارسال از جایی که متوقف شد؛ {len(queue['items'])} مورد باقی مانده است."
+    )
+    result = await send_batch(context)
+    await update.message.reply_text(result)
+
+
+async def resume_send(context: ContextTypes.DEFAULT_TYPE):
+    """Auto-resume after a restart if a send was interrupted mid-way."""
+    if not queue.get("sending") or not queue["items"]:
+        return
+    print(f"Auto-resuming interrupted send: {len(queue['items'])} items left")
+    if OWNER_ID:
+        try:
+            await context.bot.send_message(
+                chat_id=int(OWNER_ID),
+                text=f"ربات دوباره روشن شد و ارسال را از جایی که متوقف شده بود ادامه می‌دهد؛ {len(queue['items'])} مورد باقی مانده است.",
+            )
+        except Exception as e:
+            print(f"Could not notify owner about resume: {e}")
+    await send_batch(context)
 
 
 async def scheduled_send(context: ContextTypes.DEFAULT_TYPE):
@@ -569,6 +617,7 @@ def main():
     app.add_handler(CommandHandler("time", show_time))
     app.add_handler(CommandHandler("settime", set_time))
     app.add_handler(CommandHandler("sendnow", send_now))
+    app.add_handler(CommandHandler("resume", resume_cmd))
     app.add_handler(CallbackQueryHandler(button_click))
     app.add_handler(MessageHandler(
         (filters.PHOTO | filters.Document.ALL | filters.TEXT) & ~filters.COMMAND,
@@ -576,6 +625,9 @@ def main():
     ))
 
     schedule_daily_job(app)
+    if queue.get("sending") and queue["items"]:
+        print(f"Interrupted send found: {len(queue['items'])} items left, auto-resuming in 10s")
+        app.job_queue.run_once(resume_send, when=10, name="resume_send")
     print(f"Bot running. Daily send at {settings['send_time']} Asia/Tehran "
           f"to channel {settings['channel_id']}")
     # Python 3.14 (Termux) has no current event loop in the main thread by
