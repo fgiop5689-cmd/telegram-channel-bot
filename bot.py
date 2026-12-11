@@ -221,20 +221,42 @@ async def clear_batch(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("دسته فعلی پاک شد.")
 
 
-async def list_batch(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def _reply_long(message, text):
+    """Send a reply in 3500-char chunks (Telegram limit is 4096)."""
+    chunk = ""
+    for line in text.split("\n"):
+        if len(chunk) + len(line) + 1 > 3500:
+            await message.reply_text(chunk)
+            chunk = line
+        else:
+            chunk = f"{chunk}\n{line}" if chunk else line
+    if chunk:
+        await message.reply_text(chunk)
+
+
+def _list_lines(max_items=None):
     lines = [f"وضعیت جمع‌آوری: {'روشن' if queue['active'] else 'خاموش'}"]
     if queue.get("range_active"):
         lines.append(f"بازه باز است: {queue.get('range_marker')}")
     if queue["header"]:
         status = "فرستاده شد" if queue["header"].get("sent") else "در انتظار"
         lines.append(f"عکس اصلی ({status}): {(queue['header'].get('caption') or '(بدون متن)')[:80]}")
-    if not queue["items"]:
+    items = sorted(queue["items"], key=send_order_key)
+    lines.append(f"تعداد فایل‌ها: {len(items)}")
+    if not items:
         lines.append("فایلی جمع نشده است.")
     else:
-        for it in sorted(queue["items"], key=send_order_key):
+        shown = items if max_items is None else items[:max_items]
+        for it in shown:
             tag = " [بازه]" if it.get("in_range") else ""
             lines.append(f"- {it.get('kind')}: {it.get('file_name') or ''}{tag}")
-    await update.message.reply_text("\n".join(lines))
+        if max_items is not None and len(items) > max_items:
+            lines.append(f"… و {len(items) - max_items} مورد دیگر")
+    return "\n".join(lines)
+
+
+async def list_batch(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await _reply_long(update.message, _list_lines())
 
 
 async def show_time(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -291,19 +313,7 @@ async def button_click(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "در گروه هم می‌توانید با یک پیام نشانگر مثل A123 بازه را شروع کنید "
             "و با همان A123 دوباره آن را ببندید؛ فقط فایل‌های بین این دو پیام جمع می‌شوند.")
     elif data == "list":
-        lines = [f"وضعیت جمع‌آوری: {'روشن' if queue['active'] else 'خاموش'}"]
-        if queue.get("range_active"):
-            lines.append(f"بازه باز است: {queue.get('range_marker')}")
-        if queue["header"]:
-            status = "فرستاده شد" if queue["header"].get("sent") else "در انتظار"
-            lines.append(f"عکس اصلی ({status}): {(queue['header'].get('caption') or '(بدون متن)')[:80]}")
-        if not queue["items"]:
-            lines.append("فایلی جمع نشده است.")
-        else:
-            for it in sorted(queue["items"], key=send_order_key):
-                tag = " [بازه]" if it.get("in_range") else ""
-                lines.append(f"- {it.get('kind')}: {it.get('file_name') or ''}{tag}")
-        await _safe_edit(query, "\n".join(lines))
+        await _safe_edit(query, _list_lines(max_items=40))
     elif data == "time":
         await _safe_edit(query, 
             f"ساعت ارسال روزانه: {settings['send_time']} به وقت تهران (Asia/Tehran)\n"
