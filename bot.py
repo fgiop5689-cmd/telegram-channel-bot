@@ -448,37 +448,74 @@ async def send_batch(context: ContextTypes.DEFAULT_TYPE):
 
     # 2) Other files: range files first, in the order they were sent
     # in the group; other files sorted by filename.
+    # Resilient sending: captions are truncated to Telegram's 1024-char
+    # limit, long texts are split into 4000-char chunks, each sent item
+    # is removed from the queue as soon as it succeeds (so a crash does
+    # not resend it), and one failing item is skipped instead of
+    # stopping the whole batch (e.g. "Message is too long").
+    def _cap(text):
+        text = text or ""
+        return text[:1024] if len(text) > 1024 else text or None
+
+    def _drop(done):
+        done_seqs = {it.get("seq") for it in done}
+        queue["items"] = [it for it in queue["items"] if it.get("seq") not in done_seqs]
+        save_all()
+
     items = sorted(queue["items"], key=send_order_key)
+    sent_count = 1 if header_sent_now else 0
+    skipped = 0
     i = 0
     while i < len(items):
-        # Group consecutive photos into media groups of max 10
-        if items[i]["kind"] == "photo":
-            group = []
-            while i < len(items) and items[i]["kind"] == "photo" and len(group) < 10:
-                group.append(InputMediaPhoto(media=items[i]["file_id"],
-                                             caption=items[i].get("caption") or None))
+        batch_items = []
+        try:
+            # Group consecutive photos into media groups of max 10
+            if items[i]["kind"] == "photo":
+                group = []
+                while i < len(items) and items[i]["kind"] == "photo" and len(group) < 10:
+                    group.append(InputMediaPhoto(media=items[i]["file_id"],
+                                                 caption=_cap(items[i].get("caption"))))
+                    batch_items.append(items[i])
+                    i += 1
+                if len(group) == 1:
+                    await bot.send_photo(chat_id=channel, photo=group[0].media,
+                                         caption=group[0].caption)
+                else:
+                    await bot.send_media_group(chat_id=channel, media=group)
+            elif items[i]["kind"] == "document":
+                batch_items.append(items[i])
+                await bot.send_document(chat_id=channel, document=items[i]["file_id"],
+                                        filename=items[i].get("file_name") or None,
+                                        caption=_cap(items[i].get("caption")))
                 i += 1
-            if len(group) == 1:
-                await bot.send_photo(chat_id=channel, photo=group[0].media,
-                                     caption=group[0].caption)
-            else:
-                await bot.send_media_group(chat_id=channel, media=group)
-        elif items[i]["kind"] == "document":
-            await bot.send_document(chat_id=channel, document=items[i]["file_id"],
-                                    filename=items[i].get("file_name") or None,
-                                    caption=items[i].get("caption") or None)
-            i += 1
-        else:  # text
-            await bot.send_message(chat_id=channel, text=items[i].get("caption") or "")
-            i += 1
+            else:  # text - split long messages (Telegram limit: 4096 chars)
+                batch_items.append(items[i])
+                text = items[i].get("caption") or ""
+                for start in range(0, max(len(text), 1), 4000):
+                    await bot.send_message(chat_id=channel, text=text[start:start + 4000] or " ")
+                i += 1
+        except Exception as e:  # skip this item, keep sending the rest
+            print(f"Skipping item {batch_items[0].get('file_name') if batch_items else '?'}: {e}")
+            skipped += len(batch_items) if batch_items else 1
+            if batch_items:
+                _drop(batch_items)
+            elif i < len(items):
+                _drop([items[i]])
+                i += 1
+            await asyncio.sleep(2)
+            continue
+        sent_count += len(batch_items)
+        _drop(batch_items)
         await asyncio.sleep(2)  # avoid Telegram flood limits
 
-    sent_count = len(items) + (1 if header_sent_now else 0)
     queue["active"] = False
     queue["header"] = None
     queue["items"] = []
     save_all()
-    return f"{sent_count} مورد به کانال فرستاده شد."
+    result = f"{sent_count} مورد به کانال فرستاده شد."
+    if skipped:
+        result += f" {skipped} مورد به‌خاطر خطا رد شد."
+    return result
 
 
 async def send_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
