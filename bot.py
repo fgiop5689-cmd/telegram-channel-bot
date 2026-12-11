@@ -10,7 +10,7 @@ Workflow (as requested by Mohammed):
   3. Then send the related files: ZIP, MHTML, photos, text.
      They are collected from:
        - a private chat with the bot (the owner), and
-       - the source group (ID -5547623475), ONLY inside a range:
+       - the source group (ID -1005998603769), ONLY inside a range:
          send a marker message like A123 in the group to start,
          then the files, then A123 again to close the range.
          Only files between the two markers are collected,
@@ -86,7 +86,7 @@ QUEUE_FILE = BASE_DIR / "queue.json"
 
 TEHRAN = ZoneInfo("Asia/Tehran")
 DEFAULT_CHANNEL_ID = -1003518383059
-DEFAULT_GROUP_ID = -5547623475
+DEFAULT_GROUP_ID = -1005998603769
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 OWNER_ID = os.environ.get("OWNER_ID", "").strip()
